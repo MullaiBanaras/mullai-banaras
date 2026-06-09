@@ -1,44 +1,33 @@
-// src/middleware/rateLimiter.js
-const rateLimit = require('express-rate-limit');
-const logger = require('../utils/logger');
+// src/models/Admin.js
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
 
-// General API limiter — 100 requests per 15 min per IP
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  handler: (req, res) => {
-    logger.warn(`Rate limit exceeded: ${req.ip}`);
-    res.status(429).json({
-      success: false,
-      message: 'Too many requests. Please try again after 15 minutes.',
-    });
-  },
+const adminSchema = new mongoose.Schema({
+  name:     { type: String, required: true, trim: true },
+  email:    { type: String, required: true, unique: true, lowercase: true },
+  password: { type: String, required: true, minlength: 8 },
+  role:     { type: String, enum: ['superadmin', 'staff'], default: 'staff' },
+  isActive: { type: Boolean, default: true },
+  lastLogin:{ type: Date, default: null },
+}, { timestamps: true });
+
+// Hash password before saving
+adminSchema.pre('save', async function (next) {
+  if (!this.isModified('password')) return next();
+  this.password = await bcrypt.hash(this.password, 12);
+  next();
 });
 
-// Strict limiter for enquiry submissions — 5 per hour per IP
-const enquiryLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  max: 5,
-  handler: (req, res) => {
-    res.status(429).json({
-      success: false,
-      message: 'Too many enquiries from this device. Please WhatsApp us directly.',
-    });
-  },
-});
+// Compare password
+adminSchema.methods.comparePassword = async function (candidate) {
+  return await bcrypt.compare(candidate, this.password);
+};
 
-// Auth limiter — 10 login attempts per 15 min
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  handler: (req, res) => {
-    res.status(429).json({
-      success: false,
-      message: 'Too many login attempts. Please wait 15 minutes.',
-    });
-  },
-});
+// Never return password in JSON
+adminSchema.methods.toJSON = function () {
+  const obj = this.toObject();
+  delete obj.password;
+  return obj;
+};
 
-module.exports = { apiLimiter, enquiryLimiter, authLimiter };
+module.exports = mongoose.model('Admin', adminSchema);

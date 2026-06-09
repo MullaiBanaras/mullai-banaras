@@ -1,181 +1,173 @@
-# 🪡 Mullai Banaras — Backend
+// src/server.js
+// ══════════════════════════════════════════════════════
+//   Mullai Banaras — Production Backend Server
+//   Handles: Enquiries · Catalogue · Analytics · Admin
+// ══════════════════════════════════════════════════════
 
-Complete Node.js/Express backend with MongoDB for the Mullai Banaras saree business website.
+require('dotenv').config();
+const express    = require('express');
+const cors       = require('cors');
+const helmet     = require('helmet');
+const compression= require('compression');
+const morgan     = require('morgan');
+const path       = require('path');
 
----
+const connectDB      = require('./config/database');
+const routes         = require('./routes/index');
+const logger         = require('./utils/logger');
+const { apiLimiter } = require('./middleware/rateLimiter');
 
-## ✅ What This Backend Does
+const app  = express();
+const PORT = process.env.PORT || 5000;
 
-| Feature | Details |
-|---|---|
-| **Enquiry Management** | Save all enquiries from website form |
-| **Email Notifications** | You get email when customer enquires |
-| **Auto-Reply** | Customer gets instant confirmation email |
-| **Admin Dashboard** | Beautiful UI to manage enquiries & catalogue |
-| **Catalogue API** | Manage your saree listings from dashboard |
-| **Analytics** | Track page views, WhatsApp clicks, enquiries |
-| **Rate Limiting** | Prevents spam & server abuse |
-| **Caching** | Fast response under high traffic (Node-Cache) |
-| **Security** | Helmet, JWT auth, CORS, input validation |
+// ── Connect to MongoDB ───────────────────────────────
+connectDB();
 
----
+// ════════════════════════════════════════════════════
+//  MIDDLEWARE STACK
+//  Order matters — security first, then parsing
+// ════════════════════════════════════════════════════
 
-## 🚀 Setup in 5 Steps
+// 1. Security headers
+app.use(helmet({
+  crossOriginEmbedderPolicy: false,
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://www.googletagmanager.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:", "https:"],
+      connectSrc: ["'self'", "https://www.google-analytics.com"],
+    },
+  },
+}));
 
-### Step 1 — Install Node.js
-Download from: https://nodejs.org (version 18+)
+// 2. GZIP compression — reduces response size by ~70%
+app.use(compression({
+  level: 6,              // Balance speed vs compression
+  threshold: 1024,       // Only compress responses > 1KB
+}));
 
-### Step 2 — Get Free MongoDB Database
-1. Go to https://mongodb.com/atlas
-2. Create free account → Create free cluster
-3. Click "Connect" → Copy your connection string
+// 3. CORS — allow your frontend domain
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  'http://localhost:3000',
+  'http://localhost:5500',
+  'http://127.0.0.1:5500',
+  'https://mullaibanarasi.com',
+  'https://www.mullaibanarasi.com',
+].filter(Boolean);
 
-### Step 3 — Configure Environment
-```bash
-cp .env.example .env
-```
-Edit `.env` and fill in:
-- `MONGODB_URI` — your MongoDB connection string
-- `JWT_SECRET` — any long random string
-- `EMAIL_USER` — your Gmail address
-- `EMAIL_PASS` — Gmail App Password (Google Account → Security → App Passwords)
-- `ADMIN_EMAIL` — your admin email
-- `ADMIN_PASSWORD` — your admin password
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow requests with no origin (mobile apps, Postman, curl)
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    callback(new Error(`CORS: ${origin} not allowed`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-session-id'],
+}));
 
-### Step 4 — Install & Run
-```bash
-npm install
-npm start
-```
-Server starts at: http://localhost:5000
+// 4. Request logging (skip in test)
+if (process.env.NODE_ENV !== 'test') {
+  app.use(morgan('combined', {
+    stream: { write: (msg) => logger.info(msg.trim()) },
+    skip: (req) => req.url === '/api/health', // Don't log health checks
+  }));
+}
 
-### Step 5 — Create Admin Account (first time only)
-Open browser: http://localhost:5000/api/auth/setup
+// 5. Body parsing
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
----
+// 6. Global rate limiting
+app.use('/api', apiLimiter);
 
-## 📋 API Endpoints
+// 7. Trust proxy (needed for correct IP behind Nginx/load balancer)
+app.set('trust proxy', 1);
 
-### Public (no login needed)
-```
-GET  /api/health              — Check if server is running
-POST /api/enquiries           — Submit enquiry from website
-GET  /api/sarees              — Get catalogue
-POST /api/analytics/track     — Track visitor events
-```
 
-### Admin (needs login token)
-```
-POST /api/auth/login          — Admin login
-GET  /api/admin/enquiries     — View all enquiries
-GET  /api/admin/enquiries/stats — Dashboard stats
-PATCH /api/admin/enquiries/:id — Update status/notes
-GET  /api/admin/analytics     — Analytics data
-POST /api/admin/sarees        — Add saree to catalogue
-```
+// ════════════════════════════════════════════════════
+//  ROUTES
+// ════════════════════════════════════════════════════
+app.use('/api', routes);
 
----
+// Serve static frontend files if present
+app.use(express.static(path.join(__dirname, '../public')));
 
-## 🖥️ Admin Dashboard
-Open: http://localhost:5000/admin.html
-- Login with your admin email/password
-- View all enquiries from customers
-- Click WhatsApp button to reply directly
-- Mark enquiries as: New → Contacted → Converted
-- Add/manage sarees in catalogue
-- View analytics charts
-
----
-
-## 🌐 Connect to Your Website
-
-Add this to your `mullai_banaras_website.html` before `</body>`:
-
-```html
-<script>
-// Track page view
-fetch('https://your-backend-url.com/api/analytics/track', {
-  method: 'POST',
-  headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({ type: 'page_view', page: '/' })
-});
-
-// Track WhatsApp button clicks
-document.querySelectorAll('a[href*="wa.me"]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    fetch('https://your-backend-url.com/api/analytics/track', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ type: 'whatsapp_click' })
-    });
+// ── Root route ───────────────────────────────────────
+app.get('/', (req, res) => {
+  res.json({
+    message: '🪡 Mullai Banaras API',
+    version: '1.0.0',
+    docs: '/api/health',
+    business: 'Near Chowk Thateri Bazar, Varanasi',
   });
 });
-</script>
-```
 
----
+// ── 404 handler ──────────────────────────────────────
+app.use('*', (req, res) => {
+  res.status(404).json({ success: false, message: `Route ${req.originalUrl} not found.` });
+});
 
-## ☁️ Deploy to Render.com (FREE)
+// ── Global error handler ─────────────────────────────
+app.use((err, req, res, next) => {
+  logger.error(`Unhandled error: ${err.message}`, { stack: err.stack });
+  
+  // Mongoose validation error
+  if (err.name === 'ValidationError') {
+    return res.status(400).json({
+      success: false,
+      message: 'Validation failed',
+      errors: Object.values(err.errors).map(e => e.message),
+    });
+  }
+  // Mongoose duplicate key
+  if (err.code === 11000) {
+    return res.status(400).json({ success: false, message: 'Duplicate entry found.' });
+  }
+  // JWT errors
+  if (err.name === 'JsonWebTokenError') {
+    return res.status(401).json({ success: false, message: 'Invalid token.' });
+  }
 
-1. Go to https://render.com → Sign up free
-2. Click "New Web Service"
-3. Upload this backend folder (or connect GitHub)
-4. Set Environment Variables from your `.env`
-5. Deploy! You get a free URL like `https://mullai-banaras-api.onrender.com`
+  res.status(err.status || 500).json({
+    success: false,
+    message: process.env.NODE_ENV === 'production' ? 'Something went wrong.' : err.message,
+  });
+});
 
----
 
-## 📁 File Structure
+// ════════════════════════════════════════════════════
+//  START SERVER
+// ════════════════════════════════════════════════════
+const server = app.listen(PORT, () => {
+  logger.info(`
+  ╔═══════════════════════════════════════════╗
+  ║   🪡  MULLAI BANARAS API RUNNING           ║
+  ║   Port    : ${PORT}                           ║
+  ║   Mode    : ${process.env.NODE_ENV || 'development'}                  ║
+  ║   Health  : http://localhost:${PORT}/api/health║
+  ╚═══════════════════════════════════════════╝
+  `);
+});
 
-```
-mullai-banaras-backend/
-├── src/
-│   ├── server.js              ← Main entry point
-│   ├── config/
-│   │   └── database.js        ← MongoDB connection
-│   ├── models/
-│   │   ├── Enquiry.js         ← Customer enquiry schema
-│   │   ├── Saree.js           ← Catalogue schema
-│   │   ├── Admin.js           ← Admin user schema
-│   │   └── Analytics.js       ← Event tracking schema
-│   ├── controllers/
-│   │   ├── enquiryController.js
-│   │   ├── sareeController.js
-│   │   ├── authController.js
-│   │   └── analyticsController.js
-│   ├── middleware/
-│   │   ├── auth.js            ← JWT protection
-│   │   └── rateLimiter.js     ← Prevent spam
-│   ├── routes/
-│   │   └── index.js           ← All API routes
-│   └── utils/
-│       ├── logger.js          ← Winston logging
-│       ├── cache.js           ← In-memory cache
-│       └── emailService.js    ← Email notifications
-├── public/
-│   └── admin.html             ← Admin dashboard UI
-├── .env.example               ← Environment template
-├── package.json
-└── README.md
-```
+// Handle server shutdown gracefully
+process.on('unhandledRejection', (err) => {
+  logger.error(`Unhandled Rejection: ${err.message}`);
+  server.close(() => process.exit(1));
+});
 
----
+process.on('SIGTERM', () => {
+  logger.info('SIGTERM received. Shutting down gracefully...');
+  server.close(() => {
+    logger.info('Server closed.');
+    process.exit(0);
+  });
+});
 
-## 🔒 Security Features
-- JWT authentication for admin
-- Rate limiting (100 req/15min globally, 5 enquiries/hour per IP)
-- Helmet.js security headers
-- Input validation on all forms
-- Password hashing with bcrypt
-- CORS whitelist
-
-## ⚡ Performance Features  
-- MongoDB connection pooling (50 connections)
-- In-memory caching (5 min TTL)
-- GZIP compression (70% smaller responses)
-- Async email sending (doesn't slow down API)
-- Database indexes on all query fields
-
----
-
-*Built for Mullai Banaras · Near Chowk Thateri Bazar, Varanasi*
+module.exports = app;
